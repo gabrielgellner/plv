@@ -161,6 +161,7 @@ against a schema — as do lake tables.
 | `i` / `a` | Edit the cell, caret at the start / end |
 | `c` | Replace the cell |
 | `x` | Clear the cell |
+| `.` | Put the last value again — what you last typed into a cell |
 | `dd` / `{n}dd` | Delete the row, or n rows |
 | `o` / `O` | Open a new row below / above |
 | `y` | Yank, to the register and the system clipboard |
@@ -206,6 +207,7 @@ columns, or a rectangle.
 | `c` | Replace every cell with one value |
 | `i` / `a` | Prepend / append text to every cell |
 | `x` | Clear the selected cells |
+| `.` | Fill with the last value |
 | `d` | Delete the selected rows |
 | `y` | Yank the selection, to the clipboard as well |
 
