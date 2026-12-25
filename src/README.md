@@ -93,13 +93,25 @@ Invariants:
 The edit buffer, the writer and why editing works the way it does are in [`data/README.md`](./data/README.md#editing); these are the keys over it.
 
 **Keys.** `i`/`a`/`c` open a cell (caret at the front, at the end, or empty), `x`
-clears it, `u`/`Ctrl+r` undo and redo, `y`/`p` yank and paste through an internal
+clears it, `.` puts the last value again, `u`/`Ctrl+r` undo and redo, `y`/`p` yank and paste through an internal
 register. `v` starts a visual selection whose shape follows
 the `Tab` mode — whole rows, whole columns, or a rectangle. Over a selection `c`
 replaces every cell while `i` and `a` prepend and append to what is already
 there, following vim's blockwise `I` and `A`; those two read the block first, so
 they see rows below the viewport. Block operators are capped at `MAX_BLOCK` cells,
 because a column-mode selection covers every row in the file.
+
+**`.` repeats the value, not the keystrokes.** Vim's `.` replays the change, so
+after `A kg` it appends `kg` again. A table is filled in by putting the same
+value in many cells, so plv's `.` writes what the last change left in a cell:
+the whole text committed from the editor, the value of a `c` fill, or the
+nothing `x` leaves. Over a selection it fills the block. A prepend or append
+over a selection leaves a different value in every cell, so it has no one value
+to repeat and the previous one stands. The value is kept apart from the yank
+register, so a `y` between an edit and its `.` changes nothing. Both the
+editor's commit and `.` go through `App::put`, so a repeat is refused, warned
+about and undone exactly as typing the value again would be — and putting a
+value a cell already holds is not an edit.
 
 `:` opens an ex line: `:w`, `:w!`, `:w path`, `:q`, `:q!`, `:wq`, `:x`. Bare `q`
 and `:q` refuse while edits are unwritten. The status bar carries a `[+n]` count

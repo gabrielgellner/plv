@@ -252,6 +252,10 @@ pub struct App {
     /// sends it to the system clipboard, but `p` reads it back from here: a
     /// paste from the clipboard arrives through the terminal instead.
     register: Vec<Vec<String>>,
+    /// The value `.` writes: the last one a change put into a cell. `None`
+    /// until there has been one. Not the register — a yank between an edit
+    /// and its repeat must not change what is repeated.
+    last_put: Option<String>,
     edit_buf: String,
     /// Caret position in `edit_buf`, counted in characters.
     edit_cursor: usize,
@@ -333,6 +337,7 @@ impl App {
             edit_fill: None,
             visual_anchor: None,
             register: Vec::new(),
+            last_put: None,
             edit_buf: String::new(),
             edit_cursor: 0,
             command_buf: String::new(),
@@ -854,6 +859,7 @@ impl App {
             ("i / a", "Edit cell, caret at start / end"),
             ("c", "Replace cell"),
             ("x", "Clear cell"),
+            (".", "Put the last value again"),
             ("dd / {n}dd", "Delete the row, or n rows"),
             ("o / O", "Open a new row below / above"),
             ("u / Ctrl+r", "Undo / redo"),
@@ -887,6 +893,7 @@ impl App {
             ("c", "Replace every cell with one value"),
             ("i / a", "Prepend / append text to every cell"),
             ("x", "Clear the selected cells"),
+            (".", "Fill with the last value"),
             ("d", "Delete the selected rows"),
             ("y", "Yank the selection"),
         ];
@@ -1890,6 +1897,7 @@ impl App {
             KeyCode::Char('a') => self.begin_edit(EditStart::End)?,
             KeyCode::Char('c') => self.begin_edit(EditStart::Empty)?,
             KeyCode::Char('x') => self.clear_cell()?,
+            KeyCode::Char('.') => self.repeat_put()?,
             KeyCode::Char('u') => self.undo()?,
             KeyCode::Char('r') if ctrl => self.redo()?,
             KeyCode::Char(':') => {
@@ -2003,7 +2011,38 @@ impl App {
         if let Some(store) = &mut self.store {
             store.edit([(cell, String::new())])?;
         }
+        self.last_put = Some(String::new());
         Ok(())
+    }
+
+    /// `.`: put the last value again — in the cell under the cursor, or in
+    /// every cell of the selection.
+    ///
+    /// It repeats the *value*, not the keystrokes: after `a` the cell's whole
+    /// new text is what goes in the next one, not the characters appended.
+    /// It goes through `put`, as the editor's own commit does, so a repeat is
+    /// refused, warned about and undone exactly as typing it again would be.
+    fn repeat_put(&mut self) -> anyhow::Result<()> {
+        self.pending_num.clear();
+        let Some(value) = self.last_put.clone() else {
+            self.message = Some("nothing to repeat".to_string());
+            return Ok(());
+        };
+        let fill = if self.visual_anchor.is_some() {
+            let Some(block) = self.operable_range() else {
+                return Ok(());
+            };
+            Some(Fill {
+                block,
+                mode: FillMode::Replace,
+            })
+        } else {
+            if !self.ready_to_edit() {
+                return Ok(());
+            }
+            None
+        };
+        self.put((self.cursor_row, self.cursor_col), fill, value)
     }
 
     /// The selected block, in absolute coordinates.
@@ -2188,6 +2227,7 @@ impl App {
             store.edit(edits)?;
         }
         self.visual_anchor = None;
+        self.last_put = Some(String::new());
         self.message = Some(format!("cleared {cleared} cells"));
         Ok(())
     }
@@ -2325,8 +2365,27 @@ impl App {
             return Ok(());
         };
         let value = std::mem::take(&mut self.edit_buf);
+        self.put(cell, self.edit_fill, value)
+    }
 
-        let edits = match self.edit_fill {
+    /// Write `value` to `cell`, or across `fill`'s block. The one way a typed
+    /// value reaches the edit buffer, so the editor and `.` cannot disagree
+    /// about what counts as a change or what earns a warning.
+    fn put(
+        &mut self,
+        cell: (usize, usize),
+        fill: Option<Fill>,
+        value: String,
+    ) -> anyhow::Result<()> {
+        // Remembered for `.` before anything can return, so that retyping
+        // what a cell already holds still sets what is repeated. A prepend or
+        // an append leaves a different value in every cell, so there is no
+        // one value to remember and the last one stands.
+        if fill.is_none_or(|f| f.mode == FillMode::Replace) {
+            self.last_put = Some(value.clone());
+        }
+
+        let edits = match fill {
             // A fill writes every cell in the block, including any that
             // already hold the value: comparing first would mean reading rows
             // that are not on the page.
@@ -3461,6 +3520,50 @@ mod tests {
             0,
             "an unchanged cell must not dirty the file"
         );
+    }
+
+    #[test]
+    fn dot_puts_the_last_value_again() {
+        let (mut app, _) = app_with("dot.csv", SAMPLE);
+        cell_mode(&mut app);
+
+        press(&mut app, '.');
+        assert_eq!(app.message.as_deref(), Some("nothing to repeat"));
+        assert_eq!(app.store.as_ref().unwrap().dirty(), 0);
+
+        press(&mut app, 'c');
+        typed(&mut app, "same");
+        key(&mut app, KeyCode::Enter);
+
+        // A yank in between must not change what is repeated.
+        press(&mut app, 'j');
+        press(&mut app, 'y');
+        press(&mut app, '.');
+        assert_eq!(shown(&app, 0, 1).as_deref(), Some("same"));
+        assert_eq!(app.store.as_ref().unwrap().dirty(), 2);
+
+        // Putting it where it already is is not an edit.
+        press(&mut app, '.');
+        assert_eq!(app.store.as_ref().unwrap().dirty(), 2);
+
+        // One repeat, one undo.
+        press(&mut app, 'u');
+        assert_eq!(shown(&app, 0, 1).as_deref(), Some("b"));
+        assert_eq!(shown(&app, 0, 0).as_deref(), Some("same"));
+
+        // Over a selection it fills the block.
+        press(&mut app, 'v');
+        press(&mut app, 'j');
+        press(&mut app, '.');
+        assert!(app.visual_anchor.is_none(), "the selection is spent");
+        assert_eq!(shown(&app, 0, 1).as_deref(), Some("same"));
+        assert_eq!(shown(&app, 0, 2).as_deref(), Some("same"));
+
+        // `x` is a change too, and what it leaves is what is repeated.
+        press(&mut app, 'x');
+        press(&mut app, 'k');
+        press(&mut app, '.');
+        assert_eq!(shown(&app, 0, 1).as_deref(), Some(""));
     }
 
     #[test]
